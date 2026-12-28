@@ -25,5 +25,43 @@
   "leaveTitle": "Leave Quest?",
   "leaveBody": "Your progress is saved. Use your recovery code to continue later.",
   "leaveConfirm": "Leave",
-  "leaveCancel": "Keep Playing"
+  "leaveCancel": "Keep Playing",
+  "ar": {
+    "open": "Open virtual checkpoint",
+    "title": "Virtual checkpoint",
+    "found": "I found it",
+    "retry": "Try again",
+    "lookAround": "Raise your phone and look around: something is hidden nearby",
+    "tapObject": "You found it! Tap the object",
+    "cantFind": "I can't find the object",
+    "cameraDenied": "No camera access. You can still finish this point, or allow the camera in your browser settings.",
+    "cameraUnavailable": "The camera is unavailable. You can still finish this point.",
+    "networkError": "No connection. Your progress is safe, try again.",
+    "verifyFailed": "Could not confirm this point. Try again.",
+    "sessionExpired": "This game session is no longer active. Close this screen and reopen the quest.",
+    "checking": {
+      "title": "Checking your location",
+      "body": "Your location is only used to check this point and is not stored."
+    },
+    "inaccurate": {
+      "title": "Waiting for accurate GPS",
+      "body": "Step into the open and wait a few seconds. On iPhone, make sure Precise Location is on for this browser."
+    },
+    "too_far": {
+      "title": "You're not there yet",
+      "body": "Read the clue again and get closer. This screen updates by itself."
+    },
+    "denied": {
+      "title": "Location access is off",
+      "body": "This point can only be completed on site. Allow location for this site in your browser settings, then try again."
+    },
+    "unavailable": {
+      "title": "Location unavailable",
+      "body": "We can't get a GPS signal. Check that location services are on and step into the open."
+    },
+    "unsupported": {
+      "title": "Location is not supported",
+      "body": "This browser can't share your location. Open the quest in Safari or Chrome."
+    }
+  }
 }

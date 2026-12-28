@@ -33,6 +33,7 @@ export interface Database {
           created_at?: string;
         };
         Update: Partial<Database['public']['Tables']['quests']['Insert']>;
+        Relationships: [];
       };
       clues: {
         Row: {
@@ -48,6 +49,8 @@ export interface Database {
           lat: number | null;
           lng: number | null;
           media_url: string | null;
+          verification_type: string;
+          ar_config: Json | null;
         };
         Insert: {
           id?: string;
@@ -62,8 +65,11 @@ export interface Database {
           lat?: number | null;
           lng?: number | null;
           media_url?: string | null;
+          verification_type?: string;
+          ar_config?: Json | null;
         };
         Update: Partial<Database['public']['Tables']['clues']['Insert']>;
+        Relationships: [];
       };
       teams: {
         Row: {
@@ -81,6 +87,7 @@ export interface Database {
           created_at?: string;
         };
         Update: Partial<Database['public']['Tables']['teams']['Insert']>;
+        Relationships: [];
       };
       sessions: {
         Row: {
@@ -145,11 +152,13 @@ export interface Database {
           created_at?: string;
         };
         Update: Partial<Database['public']['Tables']['attempt_log']['Insert']>;
+        Relationships: [];
       };
       admins: {
         Row: { user_id: string };
         Insert: { user_id: string };
         Update: { user_id?: string };
+        Relationships: [];
       };
       admin_prompts: {
         Row: {
@@ -169,6 +178,7 @@ export interface Database {
           updated_at?: string;
         };
         Update: Partial<Database['public']['Tables']['admin_prompts']['Insert']>;
+        Relationships: [];
       };
     };
     Views: {
@@ -186,6 +196,7 @@ export interface Database {
           lng: number | null;
           media_url: string | null;
         };
+        Relationships: [];
       };
     };
     Functions: {
@@ -214,6 +225,17 @@ export interface Database {
       };
       check_clue_code: {
         Args: { p_session_id: string; p_code: string };
+        Returns: Json;
+      };
+      check_ar_checkpoint: {
+        Args: {
+          p_session_id: string;
+          p_clue_id: string;
+          p_lat: number;
+          p_lng: number;
+          p_accuracy: number;
+          p_device_id: string;
+        };
         Returns: Json;
       };
       get_session: {

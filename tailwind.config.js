@@ -59,10 +59,15 @@ export default {
           '25%': { transform: 'translateX(-6px)' },
           '75%': { transform: 'translateX(6px)' },
         },
+        arsway: {
+          '0%,100%': { transform: 'translateY(-8px) rotateY(-26deg)' },
+          '50%': { transform: 'translateY(8px) rotateY(26deg)' },
+        },
       },
       animation: {
         livepulse: 'livepulse 1.5s ease-in-out infinite',
         shake: 'shake 0.35s ease-in-out',
+        arsway: 'arsway 5s ease-in-out infinite',
       },
       spacing: {
         'safe-b': 'max(env(safe-area-inset-bottom), 28px)',

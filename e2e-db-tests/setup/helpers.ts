@@ -21,9 +21,8 @@ export function sleep(ms: number): Promise<void> {
 }
 
 // Pick the writer with the broadest privileges available. Service-role
-// bypasses RLS, which is what seed/cleanup need; if it's absent we fall
-// back to anon (only works because admin_rls.sql grants anon write on
-// quests/clues — fine for the test project).
+// bypasses RLS, which is what seed/cleanup need. The anon fallback only works
+// on a database without migration 20240116, which removed anon writes.
 export function preferAdminWriter(): SupabaseClient {
   return hasServiceKey() ? getAdminClient() : getAnonClient();
 }

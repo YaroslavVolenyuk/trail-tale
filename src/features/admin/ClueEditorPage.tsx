@@ -1,12 +1,18 @@
 import { useState, useRef, useCallback } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { useForm } from 'react-hook-form';
+import { useForm, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { supabase } from '@/shared/lib/supabase';
 import { z } from 'zod';
 import QRCode from 'qrcode';
-import { useAdminQuest, useSaveClue, useUpdateQuest } from '@/shared/lib/queries';
+import {
+  useAdminQuest,
+  useSaveClue,
+  useUpdateQuest,
+  type ARObjectType,
+  type VerificationType,
+} from '@/shared/lib/queries';
 
 // ── Schema ────────────────────────────────────────────────────────────────────
 
@@ -15,18 +21,65 @@ type Lang = (typeof langKeys)[number];
 
 const i18nField = z.object({ uk: z.string(), en: z.string(), de: z.string() });
 
-const clueSchema = z.object({
-  title: i18nField,
-  text: i18nField, // maps to clues.content in DB
-  hint: i18nField,
-  code: z.string().min(1, 'Required').max(64),
-  locationName: z.string(),
-  lat: z.number().nullable(),
-  lng: z.number().nullable(),
-  attemptsBeforeHint: z.number().int().min(1).max(20), // stored at quest level
-});
+// Error messages are translation keys from the admin namespace
+const clueSchema = z
+  .object({
+    title: i18nField,
+    text: i18nField, // maps to clues.content in DB
+    hint: i18nField,
+    verificationType: z.enum(['code', 'ar_checkpoint']),
+    code: z.string().max(64),
+    locationName: z.string(),
+    lat: z
+      .number({ invalid_type_error: 'ar.errLat' })
+      .min(-90, 'ar.errLat')
+      .max(90, 'ar.errLat')
+      .nullable(),
+    lng: z
+      .number({ invalid_type_error: 'ar.errLng' })
+      .min(-180, 'ar.errLng')
+      .max(180, 'ar.errLng')
+      .nullable(),
+    arRadius: z.number().nullable().catch(null),
+    arObjectType: z.enum(['number', 'text', 'image']),
+    arNumber: z.string().max(12),
+    arText: i18nField,
+    arButtonLabel: i18nField,
+    attemptsBeforeHint: z.number().int().min(1).max(20), // stored at quest level
+  })
+  .superRefine((v, ctx) => {
+    const fail = (path: string, message: string) =>
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+
+    if (v.verificationType === 'code') {
+      if (!v.code.trim()) fail('code', 'ar.errCode');
+      return;
+    }
+    if (v.lat === null) fail('lat', 'ar.errLat');
+    if (v.lng === null) fail('lng', 'ar.errLng');
+    if (v.arRadius === null || v.arRadius <= 0) fail('arRadius', 'ar.errRadius');
+    if (v.arObjectType === 'number' && !v.arNumber.trim()) fail('arNumber', 'ar.errContent');
+    if (v.arObjectType === 'text' && !langKeys.some((l) => v.arText[l].trim()))
+      fail('arText', 'ar.errContent');
+  });
 
 type ClueForm = z.infer<typeof clueSchema>;
+
+const emptyI18n = { uk: '', en: '', de: '' };
+const DEFAULT_RADIUS_M = 20;
+
+const toI18n = (map: Record<string, string> | null | undefined) => ({
+  uk: map?.['uk'] ?? '',
+  en: map?.['en'] ?? '',
+  de: map?.['de'] ?? '',
+});
+
+/** Empty → null; accepts a decimal comma; anything else unparsable → NaN (rejected by zod). */
+const parseNumber = (v: unknown): number | null => {
+  if (typeof v === 'number' || v === null || v === undefined) return v ?? null;
+  const text = String(v).trim();
+  return text === '' ? null : Number(text.replace(',', '.'));
+};
 
 // ── Tiny icon helpers ─────────────────────────────────────────────────────────
 
@@ -263,6 +316,37 @@ function FormField({
   );
 }
 
+function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="inline-flex overflow-hidden rounded-lg border border-adm-border">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          onClick={() => onChange(o.value)}
+          aria-pressed={value === o.value}
+          className={[
+            'px-4 py-2 text-[13px] font-medium transition-colors',
+            value === o.value
+              ? 'bg-accent text-bg'
+              : 'text-adm-muted hover:bg-adm-border/40 hover:text-adm-text',
+          ].join(' ')}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const inputCls =
   'w-full px-3.5 py-2.5 rounded-lg border border-adm-border bg-adm-bg text-adm-text text-[14px] outline-none focus:border-accent transition-colors placeholder:text-adm-placeholder';
 
@@ -339,12 +423,16 @@ export default function ClueEditorPage() {
   const updateQuest = useUpdateQuest(slug ?? '');
 
   const quest = data?.quest;
+  // /clues/new creates an AR checkpoint; code clues are added from the clue list
+  const isNew = clueId === 'new';
   const clue = clueId ? data?.clues.find((c) => c.id === clueId) : undefined;
+  const isSavedAR = clue?.verification_type === 'ar_checkpoint';
 
   const [activeLang, setActiveLang] = useState<Lang>('en');
   const [codeVisible, setCodeVisible] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [locateState, setLocateState] = useState<'idle' | 'locating' | 'failed' | number>('idle');
 
   // Sync mediaUrl from loaded clue (only once on first load)
   const mediaInitialised = useRef(false);
@@ -365,57 +453,117 @@ export default function ClueEditorPage() {
     resolver: zodResolver(clueSchema),
     // `values` re-syncs the form when clue loads (won't override dirty fields)
     values:
-      clue && quest
+      quest && (clue || isNew)
         ? {
-            title: {
-              uk: (clue.title['uk'] ?? '') as string,
-              en: (clue.title['en'] ?? '') as string,
-              de: (clue.title['de'] ?? '') as string,
-            },
-            text: {
-              uk: (clue.content['uk'] ?? '') as string,
-              en: (clue.content['en'] ?? '') as string,
-              de: (clue.content['de'] ?? '') as string,
-            },
-            hint: {
-              uk: (clue.hint?.['uk'] ?? '') as string,
-              en: (clue.hint?.['en'] ?? '') as string,
-              de: (clue.hint?.['de'] ?? '') as string,
-            },
-            code: clue.code,
-            locationName: clue.location_name ?? '',
-            lat: clue.lat,
-            lng: clue.lng,
+            title: toI18n(clue?.title),
+            text: toI18n(clue?.content),
+            hint: toI18n(clue?.hint),
+            verificationType: isNew || isSavedAR ? 'ar_checkpoint' : 'code',
+            // The random code of an AR clue is an implementation detail
+            code: isSavedAR ? '' : (clue?.code ?? ''),
+            locationName: clue?.location_name ?? '',
+            lat: clue?.lat ?? null,
+            lng: clue?.lng ?? null,
+            arRadius: clue?.ar_config?.radius ?? DEFAULT_RADIUS_M,
+            arObjectType: clue?.ar_config?.object_type ?? 'number',
+            arNumber:
+              clue?.ar_config?.object_type === 'number' ? (clue.ar_config.content?.en ?? '') : '',
+            arText:
+              clue?.ar_config?.object_type === 'text' ? toI18n(clue.ar_config.content) : emptyI18n,
+            arButtonLabel: toI18n(clue?.ar_config?.button_label),
             attemptsBeforeHint: quest.attempts_before_hint,
           }
         : undefined,
     defaultValues: {
-      title: { uk: '', en: '', de: '' },
-      text: { uk: '', en: '', de: '' },
-      hint: { uk: '', en: '', de: '' },
+      title: emptyI18n,
+      text: emptyI18n,
+      hint: emptyI18n,
+      verificationType: 'code',
       code: '',
       locationName: '',
       lat: null,
       lng: null,
+      arRadius: DEFAULT_RADIUS_M,
+      arObjectType: 'number',
+      arNumber: '',
+      arText: emptyI18n,
+      arButtonLabel: emptyI18n,
       attemptsBeforeHint: 3,
     },
   });
 
   const attemptsValue = watch('attemptsBeforeHint');
+  const verificationType = watch('verificationType');
+  const arObjectType = watch('arObjectType');
+  const isAR = verificationType === 'ar_checkpoint';
+  const mediaDirty = mediaUrl !== (clue?.media_url ?? null);
+
+  const fillMyLocation = () => {
+    if (!('geolocation' in navigator)) {
+      setLocateState('failed');
+      return;
+    }
+    setLocateState('locating');
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        const options = { shouldDirty: true, shouldValidate: true };
+        setValue('lat', Number(coords.latitude.toFixed(6)), options);
+        setValue('lng', Number(coords.longitude.toFixed(6)), options);
+        setLocateState(Math.round(coords.accuracy));
+      },
+      () => setLocateState('failed'),
+      { enableHighAccuracy: true, timeout: 20_000, maximumAge: 0 },
+    );
+  };
+
+  /** Google Maps copies "48.2082, 16.3738": split it over both fields. */
+  const handleCoordsPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pair = /^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(
+      e.clipboardData.getData('text'),
+    );
+    if (!pair) return;
+    e.preventDefault();
+    const options = { shouldDirty: true, shouldValidate: true };
+    setValue('lat', Number(pair[1]), options);
+    setValue('lng', Number(pair[2]), options);
+  };
 
   const onSubmit = async (formData: ClueForm) => {
     if (!quest) return;
     setSaveError(null);
+    const saveAsAR = formData.verificationType === 'ar_checkpoint';
+    if (saveAsAR && formData.arObjectType === 'image' && !mediaUrl) {
+      setSaveError(t('ar.errImage'));
+      return;
+    }
+    const arContent = {
+      number: { uk: formData.arNumber, en: formData.arNumber, de: formData.arNumber },
+      text: formData.arText,
+      image: null,
+    }[formData.arObjectType];
+    // AR clues need an unguessable code: check_clue_code would accept it
+    const code = saveAsAR ? (isSavedAR && clue ? clue.code : crypto.randomUUID()) : formData.code;
     try {
       // Save clue fields (content = form's text field)
       await saveClue.mutateAsync({
         ...(clue?.id ? { id: clue.id } : {}),
         quest_id: quest.id,
-        order: clue?.order ?? 0,
+        order: clue?.order ?? data?.clues.length ?? 0,
         title: formData.title,
         content: formData.text,
         hint: formData.hint,
-        code: formData.code,
+        code,
+        verification_type: formData.verificationType,
+        ar_config: saveAsAR
+          ? {
+              radius: formData.arRadius ?? DEFAULT_RADIUS_M,
+              object_type: formData.arObjectType,
+              content: arContent,
+              button_label: langKeys.some((l) => formData.arButtonLabel[l].trim())
+                ? formData.arButtonLabel
+                : null,
+            }
+          : null,
         location_name: formData.locationName || null,
         lat: formData.lat,
         lng: formData.lng,
@@ -432,6 +580,13 @@ export default function ClueEditorPage() {
       setSaveError(err instanceof Error ? err.message : 'Save failed');
     }
   };
+
+  // The offending field may be in another language tab, so always say something
+  const onInvalid = (invalid: FieldErrors<ClueForm>) => {
+    const message = Object.values(invalid).find((e) => typeof e?.message === 'string')?.message;
+    setSaveError(message ? t(String(message)) : 'Check the form');
+  };
+  const errorText = (key: string | undefined) => (key ? t(key) : undefined);
 
   // Completeness indicator: any empty field in a locale?
   const titleValues = watch('title');
@@ -461,7 +616,7 @@ export default function ClueEditorPage() {
   }
 
   if (!quest) return <div className="p-8 text-adm-muted">Quest not found.</div>;
-  if (clueId && !clue) return <div className="p-8 text-adm-muted">Clue not found.</div>;
+  if (clueId && !isNew && !clue) return <div className="p-8 text-adm-muted">Clue not found.</div>;
 
   const questTitle = (quest.title['en'] ?? quest.title['uk'] ?? slug) as string;
   const clueTitle = clue ? ((clue.title['en'] ?? clue.title['uk'] ?? '') as string) : 'New Clue';
@@ -497,8 +652,8 @@ export default function ClueEditorPage() {
           </button>
           <button
             type="button"
-            onClick={() => void handleSubmit(onSubmit)()}
-            disabled={!isDirty || isSaving}
+            onClick={() => void handleSubmit(onSubmit, onInvalid)()}
+            disabled={!(isDirty || mediaDirty) || isSaving}
             className="h-[36px] rounded-btn bg-accent px-4 text-[13px] font-semibold text-bg transition-colors hover:bg-amber-400 disabled:opacity-40"
           >
             {isSaving ? '…' : t('saveChanges')}
@@ -570,82 +725,208 @@ export default function ClueEditorPage() {
             </div>
           </div>
 
-          {/* Secret code */}
-          <FormField label={t('secretCode')} error={errors.code?.message}>
-            <div className="relative">
-              <input
-                {...register('code')}
-                type={codeVisible ? 'text' : 'password'}
-                placeholder="••••••"
-                autoComplete="off"
-                className={[inputCls, 'pr-10 font-mono tracking-[0.15em]'].join(' ')}
-              />
-              <button
-                type="button"
-                onClick={() => setCodeVisible((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-adm-muted transition-colors hover:text-adm-text"
-                aria-label={codeVisible ? 'Hide code' : 'Show code'}
-              >
-                <IconEyeOff />
-              </button>
-            </div>
+          {/* Verification type */}
+          <FormField label={t('ar.verification')}>
+            <SegmentedControl<VerificationType>
+              value={verificationType}
+              options={[
+                { value: 'code', label: t('ar.typeCode') },
+                { value: 'ar_checkpoint', label: t('ar.typeAr') },
+              ]}
+              onChange={(v) => setValue('verificationType', v, { shouldDirty: true })}
+            />
           </FormField>
 
-          {/* Print QR */}
-          <div className="flex items-center gap-3 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                const code = watch('code');
-                const locationName = watch('locationName');
-                void openPrintQR({
-                  code,
-                  clueNumber: (clue?.order ?? 0) + 1,
-                  locationName,
-                  questTitle,
-                });
-              }}
-              disabled={!watch('code').trim()}
-              className="flex h-[36px] items-center gap-2 rounded-btn border border-adm-border px-4 text-[13px] font-medium text-adm-text transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                <rect
-                  x="1"
-                  y="4"
-                  width="12"
-                  height="7"
-                  rx="1.5"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
+          {isAR ? (
+            <div className="space-y-5 rounded-xl border border-adm-border p-4">
+              {/* Coordinates */}
+              <div>
+                <div className="grid grid-cols-2 gap-3">
+                  <FormField label={t('ar.latitude')} error={errorText(errors.lat?.message)}>
+                    <input
+                      {...register('lat', { setValueAs: parseNumber })}
+                      inputMode="text"
+                      autoComplete="off"
+                      placeholder="48.2082"
+                      onPaste={handleCoordsPaste}
+                      className={inputCls}
+                    />
+                  </FormField>
+                  <FormField label={t('ar.longitude')} error={errorText(errors.lng?.message)}>
+                    <input
+                      {...register('lng', { setValueAs: parseNumber })}
+                      inputMode="text"
+                      autoComplete="off"
+                      placeholder="16.3738"
+                      onPaste={handleCoordsPaste}
+                      className={inputCls}
+                    />
+                  </FormField>
+                </div>
+                <p className="mt-1.5 text-[11px] text-adm-muted">{t('ar.pasteHint')}</p>
+                <div className="mt-2 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={fillMyLocation}
+                    disabled={locateState === 'locating'}
+                    className="flex h-[36px] items-center gap-2 rounded-btn border border-adm-border px-4 text-[13px] font-medium text-adm-text transition-colors hover:border-accent hover:text-accent disabled:opacity-40"
+                  >
+                    <IconMap />
+                    {t(locateState === 'locating' ? 'ar.locating' : 'ar.useMyLocation')}
+                  </button>
+                  <p className="text-[12px] text-adm-muted" aria-live="polite">
+                    {typeof locateState === 'number' && t('ar.locatedAccuracy', { m: locateState })}
+                    {locateState === 'failed' && (
+                      <span className="text-danger">{t('ar.locationFailed')}</span>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Radius */}
+              <div>
+                <FormField label={t('ar.radius')} error={errorText(errors.arRadius?.message)}>
+                  <input
+                    {...register('arRadius', { setValueAs: parseNumber })}
+                    inputMode="decimal"
+                    autoComplete="off"
+                    className={[inputCls, 'max-w-[120px]'].join(' ')}
+                  />
+                </FormField>
+                <p className="mt-1.5 text-[11px] text-adm-muted">{t('ar.radiusHint')}</p>
+              </div>
+
+              {/* Object */}
+              <FormField label={t('ar.object')}>
+                <SegmentedControl<ARObjectType>
+                  value={arObjectType}
+                  options={[
+                    { value: 'number', label: t('ar.number') },
+                    { value: 'text', label: t('ar.text') },
+                    { value: 'image', label: t('ar.image') },
+                  ]}
+                  onChange={(v) => setValue('arObjectType', v, { shouldDirty: true })}
                 />
-                <path
-                  d="M3.5 4V2.5A.5.5 0 0 1 4 2h6a.5.5 0 0 1 .5.5V4"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
+              </FormField>
+              {arObjectType === 'number' && (
+                <FormField
+                  label={t('ar.numberContent')}
+                  error={errorText(errors.arNumber?.message)}
+                >
+                  <input
+                    {...register('arNumber')}
+                    autoComplete="off"
+                    placeholder="7"
+                    className={[inputCls, 'max-w-[160px]'].join(' ')}
+                  />
+                </FormField>
+              )}
+              {arObjectType === 'text' && (
+                <FormField
+                  label={t('ar.textContent', { lang: activeLang })}
+                  error={errorText(errors.arText?.message)}
+                >
+                  <input
+                    key={activeLang}
+                    {...register(`arText.${activeLang}`)}
+                    maxLength={80}
+                    className={inputCls}
+                  />
+                </FormField>
+              )}
+              {arObjectType === 'image' && (
+                <p className="text-[12px] text-adm-muted">{t('ar.imageHint')}</p>
+              )}
+
+              <FormField label={t('ar.buttonLabel', { lang: activeLang })}>
+                <input
+                  key={activeLang}
+                  {...register(`arButtonLabel.${activeLang}`)}
+                  maxLength={30}
+                  className={inputCls}
                 />
-                <rect
-                  x="3.5"
-                  y="7"
-                  width="7"
-                  height="4"
-                  rx=".5"
-                  fill="currentColor"
-                  opacity=".25"
-                />
-                <rect
-                  x="3.5"
-                  y="7"
-                  width="7"
-                  height="4"
-                  rx=".5"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                />
-              </svg>
-              Print QR
-            </button>
-            <p className="text-[11px] text-adm-muted">Opens print-ready page with QR code</p>
-          </div>
+              </FormField>
+            </div>
+          ) : (
+            <>
+              {/* Secret code */}
+              <FormField label={t('secretCode')} error={errorText(errors.code?.message)}>
+                <div className="relative">
+                  <input
+                    {...register('code')}
+                    type={codeVisible ? 'text' : 'password'}
+                    placeholder="••••••"
+                    autoComplete="off"
+                    className={[inputCls, 'pr-10 font-mono tracking-[0.15em]'].join(' ')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCodeVisible((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-adm-muted transition-colors hover:text-adm-text"
+                    aria-label={codeVisible ? 'Hide code' : 'Show code'}
+                  >
+                    <IconEyeOff />
+                  </button>
+                </div>
+              </FormField>
+
+              {/* Print QR */}
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = watch('code');
+                    const locationName = watch('locationName');
+                    void openPrintQR({
+                      code,
+                      clueNumber: (clue?.order ?? 0) + 1,
+                      locationName,
+                      questTitle,
+                    });
+                  }}
+                  disabled={!watch('code').trim()}
+                  className="flex h-[36px] items-center gap-2 rounded-btn border border-adm-border px-4 text-[13px] font-medium text-adm-text transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <rect
+                      x="1"
+                      y="4"
+                      width="12"
+                      height="7"
+                      rx="1.5"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                    />
+                    <path
+                      d="M3.5 4V2.5A.5.5 0 0 1 4 2h6a.5.5 0 0 1 .5.5V4"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                    />
+                    <rect
+                      x="3.5"
+                      y="7"
+                      width="7"
+                      height="4"
+                      rx=".5"
+                      fill="currentColor"
+                      opacity=".25"
+                    />
+                    <rect
+                      x="3.5"
+                      y="7"
+                      width="7"
+                      height="4"
+                      rx=".5"
+                      stroke="currentColor"
+                      strokeWidth="1.3"
+                    />
+                  </svg>
+                  Print QR
+                </button>
+                <p className="text-[11px] text-adm-muted">Opens print-ready page with QR code</p>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Right column — meta (40%) */}

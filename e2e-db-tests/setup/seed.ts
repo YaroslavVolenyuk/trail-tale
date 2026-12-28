@@ -1,7 +1,6 @@
 // Creates a published test quest with N clues. Returns ids + codes so suites
 // can run check_clue_code against known answers. Uses the highest-privilege
-// writer available (service-role if set, otherwise anon — works because the
-// test project has `anon manage quests/clues` policies).
+// writer available; since migration 20240116 that has to be service-role.
 
 import { preferAdminWriter } from './helpers';
 

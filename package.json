@@ -11,6 +11,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "db:types": "supabase gen types typescript --linked > src/shared/lib/database.types.ts",
+    "test:unit": "vitest run src",
     "test:e2e": "vitest run --config e2e-db-tests/vitest.config.ts",
     "test:e2e:watch": "vitest --config e2e-db-tests/vitest.config.ts"
   },

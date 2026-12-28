@@ -1,14 +1,16 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Screen, ProgressBar, Button, BottomDock } from '@/shared/ui';
 import { TextInput } from '@/shared/ui';
-import { useSession, useCheckClueCode } from '@/shared/lib/queries';
+import { useSession, useCheckClueCode, useCheckARCheckpoint } from '@/shared/lib/queries';
 import type { Lang } from '@/shared/lib/lang';
 import i18n from '@/shared/i18n';
-import type { SessionClue } from '@/shared/lib/queries';
+import type { CheckResult, SessionClue } from '@/shared/lib/queries';
 import { QRScanner } from './QRScanner';
+import { ARCheckpoint } from './ar/ARCheckpoint';
+import type { GeoFix } from './ar/geo';
 import { supabase } from '@/shared/lib/supabase';
 import { getDeviceId } from '@/shared/lib/deviceId';
 
@@ -47,6 +49,12 @@ function LangPicker({ lang, onChange }: { lang: Lang; onChange: (l: Lang) => voi
 function getLocalizedString(obj: Record<Lang, string> | null | undefined, lang: Lang): string {
   if (!obj) return '';
   return obj[lang] ?? obj.en ?? '';
+}
+
+/** Like getLocalizedString, but skips translations the admin left blank. */
+function getFilledString(obj: Record<Lang, string> | null | undefined, lang: Lang): string {
+  if (!obj) return '';
+  return [obj[lang], obj.en, obj.uk, obj.de].find((v) => v?.trim()) ?? '';
 }
 
 // ── ClueCard ───────────────────────────────────────────────────────────────
@@ -268,6 +276,7 @@ export default function PlayScreen() {
     refetch,
   } = useSession(sessionId ?? '');
   const checkCode = useCheckClueCode();
+  const checkAR = useCheckARCheckpoint();
 
   // Lang: read from localStorage (SetupScreen writes it when starting the quest).
   // Switching during gameplay saves back to localStorage so the choice persists on refresh.
@@ -281,6 +290,9 @@ export default function PlayScreen() {
 
   const [code, setCode] = useState('');
   const [submitState, setSubmitState] = useState<SubmitState>('idle');
+  // The clue just solved. Kept separately because the session refetch replaces
+  // the current clue while the success overlay is still open.
+  const [solved, setSolved] = useState({ foundLabel: '', index: 0 });
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [userHintVisible, setUserHintVisible] = useState<boolean | null>(null);
   const hintVisible = userHintVisible ?? sessionData?.hint_available ?? false;
@@ -297,7 +309,8 @@ export default function PlayScreen() {
       prevClueRef.current !== undefined &&
       prevClueRef.current !== sessionData.current_clue
     ) {
-      setSubmitState('idle');
+      // The success overlay stays until the player taps "Next clue"
+      setSubmitState((s) => (s === 'correct' ? s : 'idle'));
       setCode('');
       setUserHintVisible(null);
     }
@@ -356,11 +369,32 @@ export default function PlayScreen() {
     setTimeout(() => el.classList.remove('animate-shake'), 400);
   }, []);
 
+  const handleCorrect = useCallback(
+    (result: CheckResult, clue: SessionClue | null) => {
+      navigator.vibrate?.([10, 20, 30]);
+      if (result.finished) {
+        // Navigate to complete screen directly
+        navigate(`/play/${sessionId}/complete`);
+        return;
+      }
+      setSolved({
+        foundLabel: getLocalizedString(clue?.found_label, lang),
+        index: clue?.order ?? 0,
+      });
+      setSubmitState('correct');
+      setCode('');
+      // Refetch to get fresh clue data after server increments current_clue
+      void refetch();
+    },
+    [sessionId, lang, navigate, refetch],
+  );
+
   const handleSubmit = useCallback(
     async (overrideCode?: string) => {
       const value = (overrideCode ?? code).trim();
       if (!sessionId || !value || submitState === 'submitting') return;
       setSubmitState('submitting');
+      const submittedClue = sessionData?.clue ?? null;
 
       const result = await checkCode
         .mutateAsync({ sessionId, code: value, deviceId: getDeviceId() })
@@ -377,24 +411,33 @@ export default function PlayScreen() {
       }
 
       if (result.correct) {
-        navigator.vibrate?.([10, 20, 30]);
-        if (result.finished) {
-          // Navigate to complete screen directly
-          navigate(`/play/${sessionId}/complete`);
-        } else {
-          setSubmitState('correct');
-          setCode('');
-          // Refetch to get fresh clue data after server increments current_clue
-          void refetch();
-        }
+        handleCorrect(result, submittedClue);
       } else {
         setSubmitState('wrong');
         triggerShake();
         if (result.hint_available) setUserHintVisible(true);
       }
     },
-    [sessionId, code, submitState, checkCode, startCountdown, triggerShake, navigate, refetch],
+    [
+      sessionId,
+      sessionData,
+      code,
+      submitState,
+      checkCode,
+      startCountdown,
+      triggerShake,
+      handleCorrect,
+    ],
   );
+
+  const handleARConfirm = async (clue: SessionClue, fix: GeoFix): Promise<CheckResult | null> => {
+    if (!sessionId) return null;
+    const result = await checkAR
+      .mutateAsync({ sessionId, clueId: clue.id, ...fix, deviceId: getDeviceId() })
+      .catch(() => null);
+    if (result?.correct) handleCorrect(result, clue);
+    return result;
+  };
 
   const handleNext = useCallback(() => {
     setSubmitState('idle');
@@ -415,6 +458,11 @@ export default function PlayScreen() {
     );
   }
 
+  // A teammate may have solved the last clue
+  if (sessionData.finished_at && submitState !== 'correct') {
+    return <Navigate to={`/play/${sessionId}/complete`} replace />;
+  }
+
   const { clue, current_clue, total_clues, hint_available, attempts_before_hint, wrongs_on_clue } =
     sessionData;
   const displayTitle = getLocalizedString(sessionData.quest_title, lang) || 'TrailTale';
@@ -433,10 +481,7 @@ export default function PlayScreen() {
     );
   }
 
-  const foundLabel = getLocalizedString(
-    (clue.found_label as Record<Lang, string> | null) ?? undefined,
-    lang,
-  );
+  const arConfig = clue.verification_type === 'ar_checkpoint' ? clue.ar_config : null;
 
   return (
     <>
@@ -475,117 +520,136 @@ export default function PlayScreen() {
             lang={lang}
             hintVisible={hintVisible}
             onToggleHint={() => setUserHintVisible((v) => !(v ?? hintVisible))}
-            hintUnlocked={hint_available}
+            // AR clues have no wrong codes that could unlock the hint
+            hintUnlocked={hint_available || !!arConfig}
           />
         </main>
 
-        <BottomDock>
-          <div className="flex items-center gap-2">
-            {/* QR scan button */}
-            <button
-              onClick={() => setQrOpen(true)}
-              disabled={isRateLimited}
-              className={[
-                'h-ctrl w-ctrl flex-shrink-0 rounded-full bg-surface-raised text-white',
-                'flex items-center justify-center transition-colors',
-                'hover:bg-surface hover:text-accent',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
-                'cursor-pointer disabled:cursor-not-allowed disabled:opacity-40',
-              ].join(' ')}
-              aria-label={t('scanQR')}
-            >
-              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
-                <rect
-                  x="1.75"
-                  y="1.75"
-                  width="5.5"
-                  height="5.5"
-                  rx="1"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                />
-                <rect
-                  x="10.75"
-                  y="1.75"
-                  width="5.5"
-                  height="5.5"
-                  rx="1"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                />
-                <rect
-                  x="1.75"
-                  y="10.75"
-                  width="5.5"
-                  height="5.5"
-                  rx="1"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                />
-                <path
-                  d="M10.75 10.75h2v2h-2zM14.25 10.75h2v2h-2zM10.75 14.25h2v2h-2zM14.25 14.25h2v2h-2z"
-                  fill="currentColor"
-                />
-              </svg>
-            </button>
-
-            <TextInput
-              ref={inputRef}
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value);
-                if (submitState === 'wrong') setSubmitState('idle');
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleSubmit();
-              }}
-              placeholder={t('enterCode')}
-              inputMode="text"
-              autoCapitalize="characters"
-              autoComplete="off"
-              spellCheck={false}
-              enterKeyHint="send"
-              disabled={isRateLimited}
-              error={isWrong}
-              className="tracking-[0.12em]"
+        {arConfig && clue.lat !== null && clue.lng !== null ? (
+          <BottomDock>
+            <ARCheckpoint
+              key={clue.id} // closes itself when a teammate moves the session on
+              target={{ lat: clue.lat, lng: clue.lng, radius: arConfig.radius }}
+              objectType={arConfig.object_type}
+              content={getFilledString(arConfig.content, lang)}
+              imageUrl={
+                arConfig.object_type === 'image' && clue.media_url
+                  ? supabase.storage.from('clue-media').getPublicUrl(clue.media_url).data.publicUrl
+                  : null
+              }
+              buttonLabel={getFilledString(arConfig.button_label, lang) || t('ar.found')}
+              onConfirm={(fix) => handleARConfirm(clue, fix)}
             />
-            <button
-              onClick={() => void handleSubmit()}
-              disabled={!code.trim() || submitState === 'submitting' || isRateLimited}
-              className={[
-                'h-ctrl flex-shrink-0 rounded-full bg-accent font-semibold text-bg',
-                'flex items-center justify-center transition-opacity',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
-                'cursor-pointer disabled:cursor-not-allowed disabled:opacity-40',
-                isWrong ? 'px-4 text-[14px]' : 'w-ctrl text-[18px]',
-              ].join(' ')}
-            >
-              {isWrong ? t('tryAgain') : '→'}
-            </button>
-          </div>
+          </BottomDock>
+        ) : (
+          <BottomDock>
+            <div className="flex items-center gap-2">
+              {/* QR scan button */}
+              <button
+                onClick={() => setQrOpen(true)}
+                disabled={isRateLimited}
+                className={[
+                  'h-ctrl w-ctrl flex-shrink-0 rounded-full bg-surface-raised text-white',
+                  'flex items-center justify-center transition-colors',
+                  'hover:bg-surface hover:text-accent',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                  'cursor-pointer disabled:cursor-not-allowed disabled:opacity-40',
+                ].join(' ')}
+                aria-label={t('scanQR')}
+              >
+                <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+                  <rect
+                    x="1.75"
+                    y="1.75"
+                    width="5.5"
+                    height="5.5"
+                    rx="1"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <rect
+                    x="10.75"
+                    y="1.75"
+                    width="5.5"
+                    height="5.5"
+                    rx="1"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <rect
+                    x="1.75"
+                    y="10.75"
+                    width="5.5"
+                    height="5.5"
+                    rx="1"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <path
+                    d="M10.75 10.75h2v2h-2zM14.25 10.75h2v2h-2zM10.75 14.25h2v2h-2zM14.25 14.25h2v2h-2z"
+                    fill="currentColor"
+                  />
+                </svg>
+              </button>
 
-          <div aria-live="polite" aria-atomic="true" className="min-h-[24px]">
-            {isWrong && <p className="mt-2 text-[13px] text-danger">{t('incorrect')}</p>}
-            {isRateLimited && (
-              <p className="mt-2 text-center text-[13px] text-danger">
-                {t('rateLimited', { seconds: countdown })}
-              </p>
-            )}
-            {!isWrong &&
-              !isRateLimited &&
-              (hint_available ? (
-                <p className="mt-2 text-center text-[12px] text-text-hint">
-                  {t('hintUnlockedKeepTrying')}
+              <TextInput
+                ref={inputRef}
+                value={code}
+                onChange={(e) => {
+                  setCode(e.target.value);
+                  if (submitState === 'wrong') setSubmitState('idle');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleSubmit();
+                }}
+                placeholder={t('enterCode')}
+                inputMode="text"
+                autoCapitalize="characters"
+                autoComplete="off"
+                spellCheck={false}
+                enterKeyHint="send"
+                disabled={isRateLimited}
+                error={isWrong}
+                className="tracking-[0.12em]"
+              />
+              <button
+                onClick={() => void handleSubmit()}
+                disabled={!code.trim() || submitState === 'submitting' || isRateLimited}
+                className={[
+                  'h-ctrl flex-shrink-0 rounded-full bg-accent font-semibold text-bg',
+                  'flex items-center justify-center transition-opacity',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60',
+                  'cursor-pointer disabled:cursor-not-allowed disabled:opacity-40',
+                  isWrong ? 'px-4 text-[14px]' : 'w-ctrl text-[18px]',
+                ].join(' ')}
+              >
+                {isWrong ? t('tryAgain') : '→'}
+              </button>
+            </div>
+
+            <div aria-live="polite" aria-atomic="true" className="min-h-[24px]">
+              {isWrong && <p className="mt-2 text-[13px] text-danger">{t('incorrect')}</p>}
+              {isRateLimited && (
+                <p className="mt-2 text-center text-[13px] text-danger">
+                  {t('rateLimited', { seconds: countdown })}
                 </p>
-              ) : attemptsLeft > 0 ? (
-                <p
-                  className={`mt-2 text-center text-[12px] ${attemptsLeft <= 1 ? 'text-danger' : 'text-text-muted'}`}
-                >
-                  {t('attemptsRemaining', { count: attemptsLeft })}
-                </p>
-              ) : null)}
-          </div>
-        </BottomDock>
+              )}
+              {!isWrong &&
+                !isRateLimited &&
+                (hint_available ? (
+                  <p className="mt-2 text-center text-[12px] text-text-hint">
+                    {t('hintUnlockedKeepTrying')}
+                  </p>
+                ) : attemptsLeft > 0 ? (
+                  <p
+                    className={`mt-2 text-center text-[12px] ${attemptsLeft <= 1 ? 'text-danger' : 'text-text-muted'}`}
+                  >
+                    {t('attemptsRemaining', { count: attemptsLeft })}
+                  </p>
+                ) : null)}
+            </div>
+          </BottomDock>
+        )}
       </Screen>
 
       <QRScanner
@@ -606,8 +670,8 @@ export default function PlayScreen() {
       <AnimatePresence>
         {submitState === 'correct' && (
           <CorrectOverlay
-            foundLabel={foundLabel}
-            currentIndex={current_clue}
+            foundLabel={solved.foundLabel}
+            currentIndex={solved.index}
             total={total_clues}
             onNext={handleNext}
           />

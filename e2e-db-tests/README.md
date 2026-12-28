@@ -42,6 +42,10 @@ Required secrets:
 
 ## Notes
 
+- `TEST_SUPABASE_SERVICE_KEY` is required since migration `20240116`: seeding
+  writes `quests`/`clues`, which anon can no longer do.
+- CI does not apply migrations: run `supabase db push` against the test project
+  before pushing a branch that adds one.
 - Suites 06 (leaderboard) and 07 (admin ops) and 08 (analytics) need direct
   `UPDATE` on `sessions`, which is RLS-protected; they auto-skip when
   `TEST_SUPABASE_SERVICE_KEY` is missing.

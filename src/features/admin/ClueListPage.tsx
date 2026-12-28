@@ -96,6 +96,7 @@ function ClueRowInner({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const { t } = useTranslation('admin');
   const [codeVisible, setCodeVisible] = useState(false);
   const title = clue.title[lang] ?? clue.title['en'] ?? '';
 
@@ -116,14 +117,22 @@ function ClueRowInner({
         <p className="truncate text-[12px] text-adm-muted">{clue.location_name}</p>
       </div>
       <div className="flex items-center gap-1.5 font-mono text-[13px] text-adm-muted">
-        <span className="tracking-[0.08em]">{codeVisible ? clue.code : '••••••'}</span>
-        <button
-          onClick={() => setCodeVisible((v) => !v)}
-          className="flex h-7 w-7 items-center justify-center rounded transition-colors hover:text-adm-text"
-          aria-label={codeVisible ? 'Hide code' : 'Show code'}
-        >
-          <IconEye />
-        </button>
+        {clue.verification_type === 'ar_checkpoint' ? (
+          <span className="rounded-full bg-accent/15 px-2.5 py-1 font-sans text-[12px] font-semibold text-adm-text">
+            {t('ar.badge')}
+          </span>
+        ) : (
+          <>
+            <span className="tracking-[0.08em]">{codeVisible ? clue.code : '••••••'}</span>
+            <button
+              onClick={() => setCodeVisible((v) => !v)}
+              className="flex h-7 w-7 items-center justify-center rounded transition-colors hover:text-adm-text"
+              aria-label={codeVisible ? 'Hide code' : 'Show code'}
+            >
+              <IconEye />
+            </button>
+          </>
+        )}
       </div>
       <div className="flex flex-shrink-0 items-center gap-1">
         <button
@@ -198,6 +207,7 @@ function AddClueModal({
   questSlug: string;
   onClose: () => void;
 }) {
+  const { t } = useTranslation('admin');
   const [titleEn, setTitleEn] = useState('');
   const [code, setCode] = useState('');
   const saveClue = useSaveClue(questSlug);
@@ -242,6 +252,12 @@ function AddClueModal({
             />
           </div>
         </div>
+        <Link
+          to={`/admin/quests/${questSlug}/clues/new`}
+          className="mt-4 inline-block text-[13px] font-medium text-accent hover:underline"
+        >
+          {t('ar.createInstead')} →
+        </Link>
         {saveClue.error && (
           <p className="mt-3 text-[13px] text-red-500">{String(saveClue.error)}</p>
         )}

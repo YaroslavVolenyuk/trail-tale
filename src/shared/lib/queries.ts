@@ -17,6 +17,19 @@ export function formatDuration(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+// ── Clue verification ────────────────────────────────────────────────────────
+
+export type VerificationType = 'code' | 'ar_checkpoint';
+export type ARObjectType = 'number' | 'text' | 'image';
+
+/** clues.ar_config. Coordinates live in clues.lat/lng, the image in clues.media_url. */
+export interface ARConfig {
+  radius: number; // metres
+  object_type: ARObjectType;
+  content: Record<Lang, string> | null; // null for images
+  button_label: Record<Lang, string> | null;
+}
+
 // ── Types returned by get_session RPC ────────────────────────────────────────
 
 export interface SessionClue {
@@ -30,6 +43,9 @@ export interface SessionClue {
   lat: number | null;
   lng: number | null;
   media_url: string | null;
+  // Absent until migration 20240117 is applied
+  verification_type?: VerificationType;
+  ar_config?: ARConfig | null;
 }
 
 export interface SessionData {
@@ -53,7 +69,18 @@ export interface SessionData {
 export interface CheckResult {
   correct?: boolean;
   finished?: boolean;
-  error?: 'rate_limited' | 'session_not_found' | 'session_finished' | 'clue_not_found';
+  error?:
+    | 'rate_limited'
+    | 'session_not_found'
+    | 'session_finished'
+    | 'clue_not_found'
+    // check_ar_checkpoint only
+    | 'not_allowed'
+    | 'already_completed'
+    | 'wrong_verification_type'
+    | 'invalid_location'
+    | 'low_accuracy'
+    | 'too_far';
   retry_after?: number;
   attempts_remaining?: number;
   hint_available?: boolean;
@@ -105,6 +132,42 @@ export function useCheckClueCode() {
         p_code: code,
         p_device_id: deviceId ?? null,
       });
+      if (error) throw error;
+      return data as CheckResult;
+    },
+    onSuccess: (_result, { sessionId }) => {
+      void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+    },
+  });
+}
+
+// ── useCheckARCheckpoint ──────────────────────────────────────────────────────
+
+export function useCheckARCheckpoint() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    // By default mutations pause while offline and never settle; fail instead so
+    // the player gets an error and a retry button.
+    networkMode: 'always',
+    mutationFn: async (args: {
+      sessionId: string;
+      clueId: string;
+      lat: number;
+      lng: number;
+      accuracy: number;
+      deviceId: string;
+    }): Promise<CheckResult> => {
+      const { data, error } = await supabase
+        .rpc('check_ar_checkpoint', {
+          p_session_id: args.sessionId,
+          p_clue_id: args.clueId,
+          p_lat: args.lat,
+          p_lng: args.lng,
+          p_accuracy: args.accuracy,
+          p_device_id: args.deviceId,
+        })
+        .abortSignal(AbortSignal.timeout(15_000));
       if (error) throw error;
       return data as CheckResult;
     },
@@ -265,6 +328,8 @@ export interface AdminClue {
   lat: number | null;
   lng: number | null;
   media_url: string | null;
+  verification_type: VerificationType;
+  ar_config: ARConfig | null;
 }
 
 // ── useAdminQuests ────────────────────────────────────────────────────────────
@@ -354,6 +419,8 @@ export function useAdminQuest(slug: string) {
           content: c.content as Record<string, string>,
           hint: c.hint as Record<string, string> | null,
           found_label: c.found_label as Record<string, string> | null,
+          verification_type: c.verification_type as VerificationType,
+          ar_config: c.ar_config as unknown as ARConfig | null,
         })),
       };
     },
