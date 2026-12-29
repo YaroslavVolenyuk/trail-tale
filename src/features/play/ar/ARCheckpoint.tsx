@@ -1,14 +1,18 @@
-import { useCallback, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/shared/ui';
 import type { ARObjectType, CheckResult } from '@/shared/lib/queries';
-import { CameraBackground } from './CameraBackground';
-import { SpatialStage } from './SpatialStage';
+import { CameraBackground, type CameraStatus } from './CameraBackground';
+import { SpatialStage, type Tracking } from './SpatialStage';
 import { VirtualObject } from './VirtualObject';
 import { requestOrientationAccess } from './orientation';
 import { useGeofence } from './useGeofence';
 import type { GeoFix, GeofenceTarget } from './geo';
+
+// The player searches alone first, then an arrow shows where to turn
+const ARROW_DELAY_MS = 10_000;
+const ARROWS = { left: '←', right: '→', up: '↑', down: '↓' };
 
 export interface ARCheckpointProps {
   target: GeofenceTarget;
@@ -27,8 +31,14 @@ export function ARCheckpoint(props: ARCheckpointProps) {
   // null = the iOS motion prompt has not been answered yet
   const [sensors, setSensors] = useState<boolean | null>(null);
 
-  const handleOpen = () => {
+  // Must run inside a tap, see requestOrientationAccess
+  const requestSensors = () => {
+    setSensors(null);
     void requestOrientationAccess().then(setSensors);
+  };
+
+  const handleOpen = () => {
+    requestSensors();
     setOpen(true);
   };
 
@@ -37,7 +47,12 @@ export function ARCheckpoint(props: ARCheckpointProps) {
       <Button onClick={handleOpen}>{t('ar.open')}</Button>
       {open &&
         createPortal(
-          <ARSession {...props} sensors={sensors} onClose={() => setOpen(false)} />,
+          <ARSession
+            {...props}
+            sensors={sensors}
+            onRetrySensors={requestSensors}
+            onClose={() => setOpen(false)}
+          />,
           document.body,
         )}
     </>
@@ -52,20 +67,49 @@ function ARSession({
   buttonLabel,
   onConfirm,
   sensors,
+  onRetrySensors,
   onClose,
-}: ARCheckpointProps & { sensors: boolean | null; onClose: () => void }) {
+}: ARCheckpointProps & {
+  sensors: boolean | null;
+  onRetrySensors: () => void;
+  onClose: () => void;
+}) {
   const { t } = useTranslation('play');
   const { status, fix, retry } = useGeofence(target);
-  const [flat, setFlat] = useState(false);
-  const [seen, setSeen] = useState(false);
+  const [camera, setCamera] = useState<CameraStatus>('starting');
+  const [tracking, setTracking] = useState<Tracking>('waiting');
+  const [cameraAttempt, setCameraAttempt] = useState(0);
+  const [arrowReady, setArrowReady] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSeen = useCallback(() => setSeen(true), []);
-  const showFlat = useCallback(() => setFlat(true), []);
+  const inside = status === 'inside';
+  const searching = inside && camera === 'ready' && tracking !== 'waiting' && tracking !== 'silent';
+  // No way around it: a working camera, live sensors and the object on screen
+  const canConfirm = searching && tracking === 'inView';
 
-  const isFlat = flat || sensors === false;
-  const canConfirm = isFlat || seen;
+  useEffect(() => {
+    if (!searching) return;
+    const timer = setTimeout(() => setArrowReady(true), ARROW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [searching]);
+
+  let problem:
+    | 'cameraDenied'
+    | 'cameraUnavailable'
+    | 'motion'
+    | Exclude<typeof status, 'inside'>
+    | null = null;
+  if (status !== 'inside') problem = status;
+  else if (camera === 'denied') problem = 'cameraDenied';
+  else if (camera === 'unavailable') problem = 'cameraUnavailable';
+  else if (sensors === false || tracking === 'silent') problem = 'motion';
+
+  const handleRetry = () => {
+    if (!inside) retry();
+    else if (problem === 'motion') onRetrySensors();
+    else setCameraAttempt((n) => n + 1);
+  };
 
   const handleConfirm = async () => {
     if (!fix || submitting || !canConfirm) return;
@@ -98,17 +142,6 @@ function ARSession({
     }
   };
 
-  const object = (
-    <VirtualObject
-      type={objectType}
-      content={content}
-      imageUrl={imageUrl}
-      label={buttonLabel}
-      disabled={submitting || !canConfirm}
-      onTap={() => void handleConfirm()}
-    />
-  );
-
   return (
     <div
       className="fixed inset-0 z-50 overflow-hidden bg-bg font-sans text-white"
@@ -116,57 +149,56 @@ function ARSession({
       aria-modal="true"
       aria-label={t('ar.title')}
     >
-      {status === 'inside' ? (
+      {inside && (
         <>
-          <CameraBackground />
-          {isFlat ? (
-            <div className="absolute inset-0 overflow-hidden [perspective:900px]">
-              <div className="absolute left-1/2 top-[45%] h-0 w-0 [transform-style:preserve-3d]">
-                {object}
-              </div>
-            </div>
-          ) : (
-            sensors && (
-              <SpatialStage onSeen={handleSeen} onUnavailable={showFlat}>
-                {object}
-              </SpatialStage>
-            )
+          <CameraBackground key={cameraAttempt} onStatus={setCamera} />
+          {sensors && (
+            <SpatialStage onTracking={setTracking}>
+              <VirtualObject
+                type={objectType}
+                content={content}
+                imageUrl={imageUrl}
+                label={buttonLabel}
+                disabled={submitting || !canConfirm}
+                onTap={() => void handleConfirm()}
+              />
+            </SpatialStage>
           )}
-          <div className="absolute inset-x-4 bottom-[max(env(safe-area-inset-bottom),24px)] rounded-card bg-black/60 p-4 text-center">
-            <p className="text-[17px] font-medium" aria-live="polite">
-              {t(canConfirm ? 'ar.tapObject' : 'ar.lookAround')}
-            </p>
+          {searching && tracking !== 'inView' && arrowReady && (
+            <div
+              className="pointer-events-none absolute left-1/2 top-1/2 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/60 text-[40px]"
+              role="img"
+              aria-label={t(`ar.turn.${tracking as keyof typeof ARROWS}`)}
+            >
+              {ARROWS[tracking as keyof typeof ARROWS]}
+            </div>
+          )}
+          <div className="pointer-events-none absolute inset-x-4 bottom-[max(env(safe-area-inset-bottom),24px)] rounded-card bg-black/60 p-4 text-center">
+            <div aria-live="polite">
+              {canConfirm && <p className="text-[17px] font-bold">{buttonLabel}</p>}
+              <p className="text-[17px] font-medium">
+                {t(canConfirm ? 'ar.tapObject' : searching ? 'ar.lookAround' : 'ar.starting')}
+              </p>
+            </div>
             {error && (
               <p className="mt-2 text-[14px] text-danger" role="alert">
                 {error}
               </p>
             )}
-            {canConfirm ? (
-              <Button className="mt-3" loading={submitting} onClick={() => void handleConfirm()}>
-                {buttonLabel}
-              </Button>
-            ) : (
-              <button
-                type="button"
-                onClick={showFlat}
-                className="mt-2 text-[14px] text-white/70 underline underline-offset-2"
-              >
-                {t('ar.cantFind')}
-              </button>
-            )}
           </div>
         </>
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-          {(status === 'checking' || status === 'inaccurate') && (
+      )}
+      {problem && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-bg px-8 text-center">
+          {(problem === 'checking' || problem === 'inaccurate') && (
             <div className="mb-6 h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
           )}
           <div aria-live="polite">
-            <h2 className="mb-2 text-[22px] font-bold">{t(`ar.${status}.title`)}</h2>
-            <p className="text-[15px] leading-relaxed text-text-body">{t(`ar.${status}.body`)}</p>
+            <h2 className="mb-2 text-[22px] font-bold">{t(`ar.${problem}.title`)}</h2>
+            <p className="text-[15px] leading-relaxed text-text-body">{t(`ar.${problem}.body`)}</p>
           </div>
-          {status !== 'checking' && status !== 'unsupported' && (
-            <Button className="mt-6" onClick={retry}>
+          {problem !== 'checking' && problem !== 'unsupported' && (
+            <Button className="mt-6" onClick={handleRetry}>
               {t('ar.retry')}
             </Button>
           )}

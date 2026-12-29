@@ -91,7 +91,7 @@
     "numberContent": "Number to show",
     "textContent": "Text to show ({{lang}})",
     "imageHint": "Uses the picture from the Media block",
-    "buttonLabel": "Button label ({{lang}}), optional",
+    "buttonLabel": "Text when the object is found ({{lang}}), optional",
     "errLat": "Latitude from -90 to 90",
     "errLng": "Longitude from -180 to 180",
     "errRadius": "Radius must be above 0",

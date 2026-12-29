@@ -29,13 +29,18 @@
   "ar": {
     "open": "Open virtual checkpoint",
     "title": "Virtual checkpoint",
-    "found": "I found it",
+    "found": "Found!",
     "retry": "Try again",
     "lookAround": "Raise your phone and look around: something is hidden nearby",
-    "tapObject": "You found it! Tap the object",
-    "cantFind": "I can't find the object",
-    "cameraDenied": "No camera access. You can still finish this point, or allow the camera in your browser settings.",
-    "cameraUnavailable": "The camera is unavailable. You can still finish this point.",
+    "tapObject": "Tap the object",
+    "cameraDenied": {
+      "title": "Camera access is off",
+      "body": "This point needs the camera. Allow it for this site in your browser settings, then try again."
+    },
+    "cameraUnavailable": {
+      "title": "Camera unavailable",
+      "body": "This point needs the camera. Close other apps that are using it, then try again."
+    },
     "networkError": "No connection. Your progress is safe, try again.",
     "verifyFailed": "Could not confirm this point. Try again.",
     "sessionExpired": "This game session is no longer active. Close this screen and reopen the quest.",
@@ -62,6 +67,17 @@
     "unsupported": {
       "title": "Location is not supported",
       "body": "This browser can't share your location. Open the quest in Safari or Chrome."
+    },
+    "starting": "Starting the camera…",
+    "turn": {
+      "left": "Turn left",
+      "right": "Turn right",
+      "up": "Raise your phone",
+      "down": "Lower your phone"
+    },
+    "motion": {
+      "title": "No access to motion sensors",
+      "body": "This point needs them. Tap “Try again” and allow access. If nothing pops up, close the browser completely and reopen the quest. On Android, check the motion sensors permission in the site settings."
     }
   }
 }

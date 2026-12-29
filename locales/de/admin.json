@@ -91,7 +91,7 @@
     "numberContent": "Angezeigte Zahl",
     "textContent": "Angezeigter Text ({{lang}})",
     "imageHint": "Verwendet das Bild aus dem Medien-Block",
-    "buttonLabel": "Button-Text ({{lang}}), optional",
+    "buttonLabel": "Text beim Fund des Objekts ({{lang}}), optional",
     "errLat": "Breitengrad von -90 bis 90",
     "errLng": "Längengrad von -180 bis 180",
     "errRadius": "Der Radius muss größer als 0 sein",

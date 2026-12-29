@@ -51,10 +51,14 @@ export function headingOf({ up, back }: CameraPose): number {
   return Math.atan2(east, north);
 }
 
+export type Direction = 'left' | 'right' | 'up' | 'down';
+
 export interface Placement {
   transform: string;
   /** The object's centre is comfortably on screen. */
   inView: boolean;
+  /** Which way to turn the phone to bring the object to the centre. */
+  direction: Direction;
 }
 
 /**
@@ -92,7 +96,10 @@ export function placeObject(
     Math.abs((center[0] / depth) * focal) < width * 0.35 &&
     Math.abs((center[1] / depth) * focal) < height * 0.35;
 
-  return { transform: `matrix3d(${matrix.map((n) => n.toFixed(5)).join(',')})`, inView };
+  const [x, y] = center;
+  const direction = Math.abs(x) >= Math.abs(y) ? (x < 0 ? 'left' : 'right') : y < 0 ? 'down' : 'up';
+
+  return { transform: `matrix3d(${matrix.map((n) => n.toFixed(5)).join(',')})`, inView, direction };
 }
 
 /**

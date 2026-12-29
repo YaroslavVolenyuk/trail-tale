@@ -1,28 +1,35 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { cameraPose, headingOf, placeObject } from './orientation';
+import { cameraPose, headingOf, placeObject, type Direction } from './orientation';
+
+/** Where the object is for the player. 'silent' = the sensors send no data. */
+export type Tracking = 'waiting' | 'silent' | 'inView' | Direction;
 
 interface SpatialStageProps {
   children: ReactNode;
-  /** The object came into view for the first time. */
-  onSeen: () => void;
-  /** No usable sensor data: show the object without tracking instead. */
-  onUnavailable: () => void;
+  /** Called only when the value changes. Must be stable between renders. */
+  onTracking: (tracking: Tracking) => void;
 }
 
 // How far to the side the object starts, so the player has to look around
 const START_OFFSET = (60 * Math.PI) / 180;
-const SENSOR_TIMEOUT_MS = 1500;
+const SENSOR_TIMEOUT_MS = 3000;
 // Typical phone camera: about 65° of vertical field of view in portrait
 const FOCAL_RATIO = 0.5 / Math.tan((65 / 2) * (Math.PI / 180));
 
-export function SpatialStage({ children, onSeen, onUnavailable }: SpatialStageProps) {
+export function SpatialStage({ children, onTracking }: SpatialStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const objectRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let azimuth: number | null = null;
-    let seen = false;
-    const timeout = setTimeout(onUnavailable, SENSOR_TIMEOUT_MS);
+    let last: Tracking = 'waiting';
+    const report = (next: Tracking) => {
+      if (next === last) return;
+      last = next;
+      onTracking(next);
+    };
+    // Keeps listening afterwards: late data brings the object back by itself
+    const timeout = setTimeout(() => report('silent'), SENSOR_TIMEOUT_MS);
 
     const handleOrientation = (e: DeviceOrientationEvent) => {
       const stage = stageRef.current;
@@ -36,25 +43,23 @@ export function SpatialStage({ children, onSeen, onUnavailable }: SpatialStagePr
 
       const { clientWidth: width, clientHeight: height } = stage;
       const focal = height * FOCAL_RATIO;
-      const { transform, inView } = placeObject(pose, azimuth, width, height, focal);
+      const { transform, inView, direction } = placeObject(pose, azimuth, width, height, focal);
 
       // Written directly: this runs up to 60 times a second
       stage.style.perspective = `${focal}px`;
       object.style.transform = transform;
       object.style.visibility = 'visible';
 
-      if (inView && !seen) {
-        seen = true;
-        onSeen();
-      }
+      report(inView ? 'inView' : direction);
     };
 
     window.addEventListener('deviceorientation', handleOrientation);
     return () => {
       clearTimeout(timeout);
       window.removeEventListener('deviceorientation', handleOrientation);
+      report('waiting');
     };
-  }, [onSeen, onUnavailable]);
+  }, [onTracking]);
 
   return (
     <div ref={stageRef} className="absolute inset-0 overflow-hidden">

@@ -58,4 +58,12 @@ describe('placeObject', () => {
     // Behind the viewer, so the browser clips it
     expect(translation(place(0, 180).transform)[2]).toBeGreaterThan(F);
   });
+
+  it('tells which way to turn', () => {
+    expect(place(0, 60).direction).toBe('right');
+    expect(place(0, -60).direction).toBe('left');
+    // Phone pointing at the floor, then at the sky
+    expect(placeObject(cameraPose(0, 20, 0, 0), 0, W, H, F).direction).toBe('up');
+    expect(placeObject(cameraPose(0, 150, 0, 0), 0, W, H, F).direction).toBe('down');
+  });
 });

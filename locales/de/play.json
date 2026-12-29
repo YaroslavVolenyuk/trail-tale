@@ -32,10 +32,15 @@
     "found": "Gefunden!",
     "retry": "Nochmal versuchen",
     "lookAround": "Heb dein Handy und schau dich um: In der Nähe ist etwas versteckt",
-    "tapObject": "Gefunden! Tippe auf das Objekt",
-    "cantFind": "Ich finde das Objekt nicht",
-    "cameraDenied": "Kein Kamerazugriff. Du kannst den Punkt trotzdem abschließen oder die Kamera in den Browser-Einstellungen erlauben.",
-    "cameraUnavailable": "Die Kamera ist nicht verfügbar. Du kannst den Punkt trotzdem abschließen.",
+    "tapObject": "Tippe auf das Objekt",
+    "cameraDenied": {
+      "title": "Kein Kamerazugriff",
+      "body": "Dieser Punkt geht nur mit Kamera. Erlaube sie für diese Seite in den Browser-Einstellungen und versuch es nochmal."
+    },
+    "cameraUnavailable": {
+      "title": "Kamera nicht verfügbar",
+      "body": "Dieser Punkt geht nur mit Kamera. Schließe andere Apps, die sie verwenden, und versuch es nochmal."
+    },
     "networkError": "Keine Verbindung. Dein Fortschritt ist sicher, versuch es nochmal.",
     "verifyFailed": "Der Punkt konnte nicht bestätigt werden. Versuch es nochmal.",
     "sessionExpired": "Diese Spielsitzung ist nicht mehr aktiv. Schließe die Ansicht und öffne die Quest neu.",
@@ -62,6 +67,17 @@
     "unsupported": {
       "title": "Standort wird nicht unterstützt",
       "body": "Dieser Browser kann den Standort nicht ermitteln. Öffne die Quest in Safari oder Chrome."
+    },
+    "starting": "Kamera wird gestartet…",
+    "turn": {
+      "left": "Dreh dich nach links",
+      "right": "Dreh dich nach rechts",
+      "up": "Halte dein Handy höher",
+      "down": "Halte dein Handy tiefer"
+    },
+    "motion": {
+      "title": "Kein Zugriff auf die Bewegungssensoren",
+      "body": "Ohne sie geht dieser Punkt nicht. Tippe auf „Nochmal versuchen“ und erlaube den Zugriff. Wenn keine Abfrage erscheint, schließe den Browser ganz und öffne die Quest neu. Prüfe auf Android die Berechtigung für Bewegungssensoren in den Website-Einstellungen."
     }
   }
 }
